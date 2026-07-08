@@ -1,12 +1,42 @@
 # Project 5 — Mixtape Bug Hunt — Submission
 
-## 1. Codebase Map
+## 1. AI Usage
+
+I first skimmed through the whole codebase on my own to get a rough feel for how it was laid
+out — `app.py`, `models.py`, the `routes/` and the `services/` folders. Then for each bug I
+started from the user's report, used the example they gave of how it happened, and tried to
+reproduce and test it myself before deciding anything.
+
+Some of the bugs were pretty obvious once I read the code with the report in mind — for
+example Issue #1, the streak resetting, was clearly the weekday check for Sunday, and Issue
+#5 was the slice that cut off the last song. For those I already knew what was wrong and
+mainly used the AI to confirm my reading and to explain the exact Python behavior (like
+`datetime.weekday()` returning 6 for Sunday) so my root cause writeup was precise.
+
+Some were not obvious. Issue #3, the duplicate search results, was the one I leaned on the
+AI for most. I could tell it was a conditional problem — some songs duplicated and some
+didn't — but I couldn't pin down exactly why. I gave the AI two or three example searches
+and cases, and it helped me identify that the `outerjoin` to the `song_tags` table was
+fanning a song out into one row per tag, which is why songs with more tags duplicated more.
+
+**Where I verified or the AI's first answer was incomplete:** I didn't take explanations at
+face value. For every bug I wrote a small reproduction script or ran the test suite to
+actually see the wrong behavior before and the correct behavior after the fix. Issue #3 was
+a good example of the AI's first explanation being incomplete — the "duplicates" didn't even
+show up when I hit the endpoint live (it returned the song once), which was confusing. On a
+closer look we found the duplicate rows were really being produced by the query but were
+getting silently collapsed by SQLAlchemy's older query API, so the fix was to remove the
+useless join at the source rather than just trusting that it "worked." I used AI as a tool
+to explain code, trace call chains, and check my reasoning, but I confirmed every fix myself
+by running it.
+
+## 2. Codebase Map
 
 Mixtape is a Flask **JSON API** (no HTML pages) for a social music app: friends share
 songs, build collaborative playlists, rate songs, and track listening streaks. It uses
 Flask + Flask-SQLAlchemy over a SQLite database (`instance/mixtape.db`).
 
-### 1.1 Main files and what each one does
+### 2.1 Main files and what each one does
 
 | File | Responsibility |
 |------|----------------|
@@ -17,7 +47,7 @@ Flask + Flask-SQLAlchemy over a SQLite database (`instance/mixtape.db`).
 | `seed_data.py` | Wipes and repopulates the DB with test data (5 users, 13 songs, 3 playlists, 10 tags, plus friendships, listening events, ratings). |
 | `tests/` | pytest suites for streaks, search, and playlists. |
 
-### 1.2 The data model (models.py)
+### 2.2 The data model (models.py)
 
 **7 models:** `User`, `Tag`, `Song`, `ListeningEvent`, `Rating`, `Playlist`, `Notification`.
 All primary keys are **UUID strings** (`generate_uuid()` default), not integers.
@@ -35,7 +65,7 @@ All primary keys are **UUID strings** (`generate_uuid()` default), not integers.
 - **`Playlist`** — `name`, `created_by`, `is_collaborative`. `songs` relationship goes through `playlist_entries`.
 - **`Notification`** — `user_id` (recipient), `notification_type`, `body`, `read` (bool), `created_at`. Note: `to_dict()` exposes `notification_type` as the key `"type"`.
 
-### 1.3 Data flow — sharing/adding a song triggers a notification
+### 2.3 Data flow — sharing/adding a song triggers a notification
 
 **Feature: a friend adds one of your songs to a playlist, and you get notified.**
 
@@ -73,7 +103,7 @@ score (1–5), then either updates the user's existing `Rating` row or inserts a
 to also create a "song_rated" notification for the sharer — that behavior is part of the
 bug investigation, documented in the Root Cause Analysis section.)*
 
-### 1.4 Patterns I noticed in how the app is organized
+### 2.4 Patterns I noticed in how the app is organized
 
 1. **Strict route → service delegation.** Every route does the same three things: parse
    input, call one service function, format the response. All business logic lives in
@@ -93,7 +123,7 @@ bug investigation, documented in the Root Cause Analysis section.)*
 
 ---
 
-## 2. Root Cause Analysis
+## 3. Root Cause Analysis
 
 ### Bug #1 — My listening streak keeps resetting
 
