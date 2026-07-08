@@ -208,66 +208,6 @@ terms (Anthem, Block Party, Midnight Drive, Borough) and every song appeared exa
 
 ---
 
-### Bug #5 — The last song in a playlist never shows up
-
-**How I reproduced it**
-
-Darius said "Friday Energy" claims 7 songs but only 6 show, and it's always the most
-recently added one that's missing. Before changing anything I wrote a quick check that
-compares two numbers for each playlist: how many rows exist in the `playlist_entries`
-join table (the real count) versus how many songs `get_playlist_songs()` actually returns.
-Every playlist came back the same way — 7 rows in the table, but only 6 returned. So the
-service was dropping exactly one song, which matched darius's report. The two playlist
-tests (`test_playlist_returns_all_songs` and `test_playlist_returns_songs_in_order`) were
-also already failing for the same reason, which backed this up.
-
-**How I found the root cause**
-
-Path: `routes/playlists.py` `get_songs()` → `services/playlist_service.py`
-`get_playlist_songs()`. The route only forwards the call, so the service is where it
-happens. The function queries all the songs correctly, ordered by their `position` in the
-playlist, and stores them in a list called `songs`. But the very last line was:
-
-```python
-return [song.to_dict() for song in songs[:-1]]
-```
-
-The moment I saw `songs[:-1]` I was sure. That slice means "every item except the last
-one." So the query fetched all 7 songs in the right order, and then the return line threw
-the last one away right before sending it back. The function's own docstring even says
-"This function returns all songs in the playlist," so the code was doing the opposite of
-what it promised.
-
-**The root cause**
-
-`songs[:-1]` is a Python slice that returns the list without its final element. Because the
-songs are ordered by `position` ascending, the final element is always the song with the
-highest position — i.e. the most recently added one. So the service always chopped off the
-newest song. This also explains darius's "adding another song frees the previous one":
-when a new song is added it takes the new highest position, so the *previously* last song
-is no longer last and finally shows up, while the brand-new song becomes the one that gets
-sliced off. The count says 7 (that comes from the real data) but only 6 are ever returned.
-
-**My fix and side-effect check**
-
-I changed `songs[:-1]` to `songs` so the function returns every song it queried:
-
-```python
-return [song.to_dict() for song in songs]
-```
-
-That directly fixes the root cause — nothing is dropped anymore, and the ordering by
-`position` is untouched, so songs still come back in playlist order. Side-effect check: I
-reran my count comparison and all three playlists now return 7 of 7. Both playlist tests
-pass, and the full suite is now fully green (13 passed, 0 failed) — the two previously
-failing tests were exactly this bug. I also thought about the empty-playlist case: with the
-old `[:-1]` an empty list stayed empty by luck, and with plain `songs` an empty list is
-still empty, so that path is unchanged and safe.
-
-**Commit:** `fix: return all playlist songs instead of dropping the last one`
-
----
-
 ### Bug #4 — Notified when a friend adds my song to a playlist, but not when they rate it
 
 **How I reproduced it**
@@ -336,3 +276,63 @@ rating — that matches the existing behavior of the working path, so I kept it 
 rather than inventing a new rule.
 
 **Commit:** `fix: create notification when a song is rated, matching playlist-add behavior`
+
+---
+
+### Bug #5 — The last song in a playlist never shows up
+
+**How I reproduced it**
+
+Darius said "Friday Energy" claims 7 songs but only 6 show, and it's always the most
+recently added one that's missing. Before changing anything I wrote a quick check that
+compares two numbers for each playlist: how many rows exist in the `playlist_entries`
+join table (the real count) versus how many songs `get_playlist_songs()` actually returns.
+Every playlist came back the same way — 7 rows in the table, but only 6 returned. So the
+service was dropping exactly one song, which matched darius's report. The two playlist
+tests (`test_playlist_returns_all_songs` and `test_playlist_returns_songs_in_order`) were
+also already failing for the same reason, which backed this up.
+
+**How I found the root cause**
+
+Path: `routes/playlists.py` `get_songs()` → `services/playlist_service.py`
+`get_playlist_songs()`. The route only forwards the call, so the service is where it
+happens. The function queries all the songs correctly, ordered by their `position` in the
+playlist, and stores them in a list called `songs`. But the very last line was:
+
+```python
+return [song.to_dict() for song in songs[:-1]]
+```
+
+The moment I saw `songs[:-1]` I was sure. That slice means "every item except the last
+one." So the query fetched all 7 songs in the right order, and then the return line threw
+the last one away right before sending it back. The function's own docstring even says
+"This function returns all songs in the playlist," so the code was doing the opposite of
+what it promised.
+
+**The root cause**
+
+`songs[:-1]` is a Python slice that returns the list without its final element. Because the
+songs are ordered by `position` ascending, the final element is always the song with the
+highest position — i.e. the most recently added one. So the service always chopped off the
+newest song. This also explains darius's "adding another song frees the previous one":
+when a new song is added it takes the new highest position, so the *previously* last song
+is no longer last and finally shows up, while the brand-new song becomes the one that gets
+sliced off. The count says 7 (that comes from the real data) but only 6 are ever returned.
+
+**My fix and side-effect check**
+
+I changed `songs[:-1]` to `songs` so the function returns every song it queried:
+
+```python
+return [song.to_dict() for song in songs]
+```
+
+That directly fixes the root cause — nothing is dropped anymore, and the ordering by
+`position` is untouched, so songs still come back in playlist order. Side-effect check: I
+reran my count comparison and all three playlists now return 7 of 7. Both playlist tests
+pass, and the full suite is now fully green (13 passed, 0 failed) — the two previously
+failing tests were exactly this bug. I also thought about the empty-playlist case: with the
+old `[:-1]` an empty list stayed empty by luck, and with plain `songs` an empty list is
+still empty, so that path is unchanged and safe.
+
+**Commit:** `fix: return all playlist songs instead of dropping the last one`
